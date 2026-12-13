@@ -50,11 +50,15 @@ func (p *Pool) worker() {
 
 func (p *Pool) Submit(task Task) error {
 	if task == nil {
-		return nil
+		return ErrorNilTask
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+
+	if p.closed {
+		return ErrorPoolClosed
+	}
 
 	p.taskWG.Add(1)
 	p.taskQueue <- task
