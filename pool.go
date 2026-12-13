@@ -1,37 +1,81 @@
 package taskflow
 
 import (
-	"context"
 	"sync"
 )
 
 type Pool struct {
-	wg        sync.WaitGroup
+	workerWG  sync.WaitGroup
+	taskWG    sync.WaitGroup
+	mu        sync.Mutex
 	taskQueue chan Task
-	workers   int32
+	closed    bool
 }
 
-func NewPool(workers, queueSize int32) *Pool {
+func NewPool(workers, queueSize int) *Pool {
 
-	pool := &Pool{
-		taskQueue: make(chan Task, queueSize),
-		workers:   workers,
+	if workers <= 0 {
+		panic("taskflow: workers must be greater than zero")
 	}
 
-	pool.start()
+	if queueSize < 0 {
+		panic("taskflow: queue size cannot be negative")
+	}
 
-	return pool
+	p := &Pool{
+		taskQueue: make(chan Task, queueSize),
+	}
+
+	p.start(workers)
+
+	return p
 }
 
-func (p *Pool) start() {
-	for _ = range p.workers {
+func (p *Pool) start(workers int) {
+	p.workerWG.Add(workers)
+
+	for i := 0; i < workers; i++ {
 		go p.worker()
 	}
 }
 
 func (p *Pool) worker() {
-	defer p.wg.Done()
+	defer p.workerWG.Done()
+
 	for task := range p.taskQueue {
-		_ = task(context.Background())
+		task()
+		p.taskWG.Done()
 	}
+}
+
+func (p *Pool) Submit(task Task) error {
+	if task == nil {
+		return nil
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+
+	p.taskWG.Add(1)
+	p.taskQueue <- task
+
+	return nil
+}
+
+func (p *Pool) Wait() {
+	p.taskWG.Wait()
+}
+
+func (p *Pool) Close() {
+	p.mu.Lock()
+
+	if p.closed {
+		p.mu.Unlock()
+	}
+
+	p.closed = true
+	close(p.taskQueue)
+
+	p.mu.Unlock()
+	p.workerWG.Wait()
 }
