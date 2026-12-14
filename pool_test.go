@@ -1,6 +1,7 @@
 package taskflow
 
 import (
+	"context"
 	"errors"
 	"sync/atomic"
 	"testing"
@@ -19,7 +20,7 @@ func TestPoolExecutionTasks(t *testing.T) {
 	defer pool.Close()
 
 	for range 10 {
-		err := pool.Submit(func() error {
+		err := pool.Submit(context.Background(), func(ctx context.Context) error {
 			executed.Add(1)
 			return nil
 		})
@@ -43,7 +44,7 @@ func TestPoolRejectsTasksAfterClose(t *testing.T) {
 	}
 	pool.Close()
 
-	err = pool.Submit(func() error {
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
 		return nil
 	})
 
@@ -62,7 +63,7 @@ func TestPoolWaitsForTasks(t *testing.T) {
 	var executed atomic.Int32
 
 	for range 5 {
-		_ = pool.Submit(func() error {
+		_ = pool.Submit(context.Background(), func(ctx context.Context) error {
 			executed.Add(1)
 			return nil
 		})
@@ -82,10 +83,27 @@ func TestPoolRejectsNilTask(t *testing.T) {
 	}
 	defer pool.Close()
 
-	err = pool.Submit(nil)
+	err = pool.Submit(context.Background(), nil)
 
 	if !errors.Is(err, ErrNilTask) {
 		t.Fatalf("expected ErrorNilTasl, got %v", err)
+	}
+}
+
+func TestPoolRejectsNilTaskContext(t *testing.T) {
+	pool, err := NewPool(2, 4)
+	if err != nil {
+		t.Fatalf("")
+	}
+	defer pool.Close()
+
+	var ctx context.Context //nil
+	err = pool.Submit(ctx, func(ctx context.Context) error {
+		return nil
+	})
+
+	if !errors.Is(err, ErrNilTaskContext) {
+		t.Fatalf("expected ErrNilTaskContext, got %v", err)
 	}
 }
 
@@ -151,7 +169,7 @@ func TestPoolMaxConcurency(t *testing.T) {
 	defer pool.Close()
 
 	for range queueSize {
-		err := pool.Submit(func() error {
+		err := pool.Submit(context.Background(), func(ctx context.Context) error {
 			current := counter.Add(1)
 			updateMaxCounter(current)
 
@@ -183,7 +201,7 @@ func TestPoolReturnsTaskErrors(t *testing.T) {
 	}
 	defer pool.Close()
 
-	err = pool.Submit(func() error {
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
 		return errors.New("failed task!")
 	})
 	if err != nil {
@@ -203,7 +221,7 @@ func TestPoolReturnsMultipleTaskErrors(t *testing.T) {
 	defer pool.Close()
 
 	for range 3 {
-		err = pool.Submit(func() error {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
 			return errors.New("task failed")
 		})
 		if err != nil {
@@ -224,7 +242,7 @@ func TestPoolWaitReturnsNilWhenAllTasksSucceed(t *testing.T) {
 	defer pool.Close()
 
 	for range 3 {
-		err = pool.Submit(func() error {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
 			return nil
 		})
 		if err != nil {
@@ -262,7 +280,7 @@ func TestPoolWorkerContinuesAfterTaskReturnsError(t *testing.T) {
 	defer pool.Close()
 
 	for range 3 {
-		err = pool.Submit(func() error {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
 			current := counter.Add(1)
 			updateMaxCounter(current)
 
@@ -270,7 +288,7 @@ func TestPoolWorkerContinuesAfterTaskReturnsError(t *testing.T) {
 			defer completed.Add(1)
 			time.Sleep(time.Millisecond * 500)
 
-			return errTaskFailure
+			return ErrTaskFailure
 		})
 		if err != nil {
 			t.Fatalf("failed to submit succ tasks %v", err)
@@ -279,7 +297,7 @@ func TestPoolWorkerContinuesAfterTaskReturnsError(t *testing.T) {
 	}
 
 	for range 3 {
-		err = pool.Submit(func() error {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
 			current := counter.Add(1)
 			updateMaxCounter(current)
 
@@ -312,7 +330,7 @@ func TestPoolWorkerContinuesAfterTaskReturnsError(t *testing.T) {
 	assert.Equal(t, completed.Load(), int32(6))
 	assert.Equal(t, maxCounter.Load(), int32(3))
 	for _, err := range target.Unwrap() {
-		assert.ErrorIs(t, err, errTaskFailure)
+		assert.ErrorIs(t, err, ErrTaskFailure)
 	}
 }
 
@@ -328,7 +346,7 @@ func TestPoolWaitReturnsAllErrors(t *testing.T) {
 	defer pool.Close()
 
 	for range 2 {
-		err = pool.Submit(func() error {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
 			return nil
 		})
 		if err != nil {
@@ -336,21 +354,21 @@ func TestPoolWaitReturnsAllErrors(t *testing.T) {
 		}
 	}
 
-	err = pool.Submit(func() error {
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
 		return errTaskOne
 	})
 	if err != nil {
 		t.Fatalf("failed to submit first failed task %v", err)
 	}
 
-	err = pool.Submit(func() error {
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
 		return errTaskTwo
 	})
 	if err != nil {
 		t.Fatalf("failed to submit second failed task %v", err)
 	}
 
-	err = pool.Submit(func() error {
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
 		return errTaskThree
 	})
 	if err != nil {
@@ -362,4 +380,106 @@ func TestPoolWaitReturnsAllErrors(t *testing.T) {
 	assert.ErrorIs(t, err, errTaskOne)
 	assert.ErrorIs(t, err, errTaskTwo)
 	assert.ErrorIs(t, err, errTaskThree)
+}
+
+func TestPoolTaskContextCancellation(t *testing.T) {
+	pool, err := NewPool(1, 1)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	err = pool.Submit(ctx, func(ctx context.Context) error {
+		time.Sleep(time.Millisecond * 500)
+		return ctx.Err()
+	})
+	if err != nil {
+		t.Fatalf("failed to submit %v", err)
+	}
+	cancel()
+	err = pool.Wait()
+	if err != nil {
+		require.ErrorIs(t, err, context.Canceled)
+	} else {
+		t.Fatalf("failed to detect cancelation")
+	}
+}
+
+func TestPoolRejectsCancelledContext(t *testing.T) {
+	pool, err := NewPool(1, 1)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	err = pool.Submit(ctx, func(ctx context.Context) error {
+		time.Sleep(time.Millisecond * 500)
+		return nil
+	})
+	if err != nil {
+		require.ErrorIs(t, err, ErrCtxCanceled)
+	}
+}
+
+func TestPoolTaskReceivesContext(t *testing.T) {
+	type KEY struct {
+	}
+	key := &KEY{}
+	value := "task with value"
+	ctxv := context.WithValue(context.Background(), key, value)
+	ctxChan := make(chan any)
+	pool, err := NewPool(1, 1)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	err = pool.Submit(ctxv, func(ctx context.Context) error {
+		ctxChan <- ctxv.Value(key)
+		return nil
+	})
+
+	val := <-ctxChan
+	require.Equal(t, val, value)
+
+	if err = pool.Wait(); err != nil {
+		t.Fatalf("failed to proccess task")
+	}
+}
+
+func TestPoolContinuesAfterTaskCancellation(t *testing.T) {
+	pool, err := NewPool(2, 5)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	var cointer atomic.Int32
+	ctx, cancel := context.WithCancel(context.Background())
+	err = pool.Submit(ctx, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(time.Second):
+			cointer.Add(1)
+			return nil
+		}
+	})
+	require.NoError(t, err)
+	cancel()
+
+	for range 4 {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
+			time.Sleep(time.Millisecond * 500)
+			cointer.Add(1)
+			return nil
+		})
+		require.NoError(t, err)
+	}
+
+	err = pool.Wait()
+	require.Error(t, err)
+
+	require.Equal(t, cointer.Load(), int32(4))
 }
