@@ -3,8 +3,8 @@ package taskflow
 func (p *Pool) worker() {
 	defer p.workerWG.Done()
 
-	for task := range p.taskQueue {
-		err := task()
+	for t := range p.taskQueue {
+		err := t.task(t.ctx)
 
 		if err != nil {
 			p.mu.Lock()

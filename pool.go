@@ -1,6 +1,7 @@
 package taskflow
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"sync"
@@ -11,7 +12,7 @@ type Pool struct {
 	workerWG  sync.WaitGroup
 	taskWG    sync.WaitGroup
 	mu        sync.Mutex
-	taskQueue chan Task
+	taskQueue chan taskEntry
 	closed    bool
 }
 
@@ -26,7 +27,7 @@ func NewPool(workers, queueSize int) (*Pool, error) {
 	}
 
 	p := &Pool{
-		taskQueue: make(chan Task, queueSize),
+		taskQueue: make(chan taskEntry, queueSize),
 	}
 
 	p.start(workers)
@@ -42,11 +43,15 @@ func (p *Pool) start(workers int) {
 	}
 }
 
-func (p *Pool) Submit(task Task) error {
+func (p *Pool) Submit(task Task, ctx context.Context) error {
 	if task == nil {
 		return ErrNilTask
 	}
 
+	if ctx == nil {
+		return ErrNilTaskContext
+	}
+	
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
@@ -55,7 +60,10 @@ func (p *Pool) Submit(task Task) error {
 	}
 
 	p.taskWG.Add(1)
-	p.taskQueue <- task
+	p.taskQueue <- taskEntry{
+		task: task,
+		ctx:  ctx,
+	}
 
 	return nil
 }
