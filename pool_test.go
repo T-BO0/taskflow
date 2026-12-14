@@ -444,7 +444,7 @@ func TestPoolTaskReceivesContext(t *testing.T) {
 		ctxChan <- ctxv.Value(key)
 		return nil
 	})
-	require.Error(t, err)
+	require.NoError(t, err)
 
 	val := <-ctxChan
 	require.Equal(t, val, value)
