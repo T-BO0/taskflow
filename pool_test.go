@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
 
@@ -173,4 +174,192 @@ func TestPoolMaxConcurency(t *testing.T) {
 	if got := maxCounter.Load(); got != int32(workerCount) {
 		t.Fatalf("expected concurency to reach %d but found %d", workerCount, got)
 	}
+}
+
+func TestPoolReturnsTaskErrors(t *testing.T) {
+	pool, err := NewPool(1, 1)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	err = pool.Submit(func() error {
+		return errors.New("failed task!")
+	})
+	if err != nil {
+		t.Fatalf("failed to submit task %v", err)
+	}
+	err = pool.Wait()
+	if err == nil {
+		t.Fatalf("expected error %v", err)
+	}
+}
+
+func TestPoolReturnsMultipleTaskErrors(t *testing.T) {
+	pool, err := NewPool(3, 3)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	for range 3 {
+		err = pool.Submit(func() error {
+			return errors.New("task failed")
+		})
+		if err != nil {
+			t.Fatalf("failed to submit task %v", err)
+		}
+	}
+
+	err = pool.Wait()
+	require.Error(t, err)
+	require.Equal(t, len(pool.errs), 3)
+}
+
+func TestPoolWaitReturnsNilWhenAllTasksSucceed(t *testing.T) {
+	pool, err := NewPool(3, 3)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	for range 3 {
+		err = pool.Submit(func() error {
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("failed to submit task %v", err)
+		}
+	}
+
+	err = pool.Wait()
+	if err != nil {
+		t.Fatalf("wait should not return err when tasks complete succeed %v", err)
+	}
+}
+
+func TestPoolWorkerContinuesAfterTaskReturnsError(t *testing.T) {
+	var maxCounter atomic.Int32
+	var counter atomic.Int32
+	var completed atomic.Int32
+	updateMaxCounter := func(value int32) {
+		for {
+			current := maxCounter.Load()
+			if value <= current {
+				return
+			}
+
+			if maxCounter.CompareAndSwap(current, value) {
+				return
+			}
+		}
+	}
+
+	pool, err := NewPool(3, 6)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	for range 3 {
+		err = pool.Submit(func() error {
+			current := counter.Add(1)
+			updateMaxCounter(current)
+
+			defer counter.Add(-1)
+			defer completed.Add(1)
+			time.Sleep(time.Millisecond * 500)
+
+			return errTaskFailure
+		})
+		if err != nil {
+			t.Fatalf("failed to submit succ tasks %v", err)
+		}
+
+	}
+
+	for range 3 {
+		err = pool.Submit(func() error {
+			current := counter.Add(1)
+			updateMaxCounter(current)
+
+			defer counter.Add(-1)
+			defer completed.Add(1)
+			time.Sleep(time.Millisecond * 500)
+
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("failed to submit succ tasks %v", err)
+		}
+	}
+
+	err = pool.Wait()
+	if err == nil {
+		t.Fatalf("expected error")
+	}
+	type multiError interface {
+		Unwrap() []error
+	}
+
+	var target multiError
+
+	if !errors.As(err, &target) {
+		t.Fatal("expected multi-error")
+	}
+
+	assert.Equal(t, len(target.Unwrap()), 3)
+	assert.Equal(t, completed.Load(), int32(6))
+	assert.Equal(t, maxCounter.Load(), int32(3))
+	for _, err := range target.Unwrap() {
+		assert.ErrorIs(t, err, errTaskFailure)
+	}
+}
+
+func TestPoolWaitReturnsAllErrors(t *testing.T) {
+	errTaskOne := errors.New("task one failed")
+	errTaskTwo := errors.New("task two failed")
+	errTaskThree := errors.New("task three failed")
+
+	pool, err := NewPool(3, 5)
+	if err != nil {
+		t.Fatalf("failed to create pool %v", err)
+	}
+	defer pool.Close()
+
+	for range 2 {
+		err = pool.Submit(func() error {
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("failed to submit task %v", err)
+		}
+	}
+
+	err = pool.Submit(func() error {
+		return errTaskOne
+	})
+	if err != nil {
+		t.Fatalf("failed to submit first failed task %v", err)
+	}
+
+	err = pool.Submit(func() error {
+		return errTaskTwo
+	})
+	if err != nil {
+		t.Fatalf("failed to submit second failed task %v", err)
+	}
+
+	err = pool.Submit(func() error {
+		return errTaskThree
+	})
+	if err != nil {
+		t.Fatalf("failed to submit third failed task %v", err)
+	}
+
+	err = pool.Wait()
+
+	assert.ErrorIs(t, err, errTaskOne)
+	assert.ErrorIs(t, err, errTaskTwo)
+	assert.ErrorIs(t, err, errTaskThree)
 }

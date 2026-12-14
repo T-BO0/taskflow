@@ -1,11 +1,13 @@
 package taskflow
 
 import (
+	"errors"
 	"fmt"
 	"sync"
 )
 
 type Pool struct {
+	errs      []error
 	workerWG  sync.WaitGroup
 	taskWG    sync.WaitGroup
 	mu        sync.Mutex
@@ -40,15 +42,6 @@ func (p *Pool) start(workers int) {
 	}
 }
 
-func (p *Pool) worker() {
-	defer p.workerWG.Done()
-
-	for task := range p.taskQueue {
-		task() //TODO need to handle error !!!
-		p.taskWG.Done()
-	}
-}
-
 func (p *Pool) Submit(task Task) error {
 	if task == nil {
 		return ErrNilTask
@@ -67,8 +60,12 @@ func (p *Pool) Submit(task Task) error {
 	return nil
 }
 
-func (p *Pool) Wait() {
+func (p *Pool) Wait() error {
 	p.taskWG.Wait()
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return errors.Join(p.errs...)
 }
 
 func (p *Pool) Close() {
