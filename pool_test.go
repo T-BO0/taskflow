@@ -4,11 +4,17 @@ import (
 	"errors"
 	"sync/atomic"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestPoolExecutionTasks(t *testing.T) {
 	var executed atomic.Int32
-	pool := NewPool(3, 10)
+	pool, err := NewPool(3, 10)
+	if err != nil {
+		t.Fatalf("faied to create pool, %v", err)
+	}
 	defer pool.Close()
 
 	for range 10 {
@@ -30,21 +36,26 @@ func TestPoolExecutionTasks(t *testing.T) {
 }
 
 func TestPoolRejectsTasksAfterClose(t *testing.T) {
-	pool := NewPool(2, 5)
-
+	pool, err := NewPool(2, 5)
+	if err != nil {
+		t.Fatalf("faied to create pool, %v", err)
+	}
 	pool.Close()
 
-	err := pool.Submit(func() error {
+	err = pool.Submit(func() error {
 		return nil
 	})
 
-	if !errors.Is(err, ErrorPoolClosed) {
+	if !errors.Is(err, ErrPoolClosed) {
 		t.Fatalf("expected ErrPoolClosed, got %v", err)
 	}
 }
 
 func TestPoolWaitsForTasks(t *testing.T) {
-	pool := NewPool(2, 5)
+	pool, err := NewPool(2, 5)
+	if err != nil {
+		t.Fatalf("faied to create pool, %v", err)
+	}
 	defer pool.Close()
 
 	var executed atomic.Int32
@@ -64,12 +75,15 @@ func TestPoolWaitsForTasks(t *testing.T) {
 }
 
 func TestPoolRejectsNilTask(t *testing.T) {
-	pool := NewPool(2, 4)
+	pool, err := NewPool(2, 4)
+	if err != nil {
+		t.Fatalf("")
+	}
 	defer pool.Close()
 
-	err := pool.Submit(nil)
+	err = pool.Submit(nil)
 
-	if !errors.Is(err, ErrorNilTask) {
+	if !errors.Is(err, ErrNilTask) {
 		t.Fatalf("expected ErrorNilTasl, got %v", err)
 	}
 }
@@ -78,29 +92,85 @@ func FuzzPoolWorkerSizeValidation(f *testing.F) {
 	f.Add(0)
 	f.Add(-1)
 	f.Add(-100)
+	f.Add(1)
+	f.Add(100)
 
 	f.Fuzz(func(t *testing.T, input int) {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Fatalf("expected pool creation to fail with %d worker value", input)
-			}
-		}()
-
-		_ = NewPool(input, 3)
+		pool, err := NewPool(input, 3)
+		if input <= 0 {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+			require.NotEmpty(t, pool)
+		}
 	})
 }
 
 func FuzzPoolTaskQueueSizeValidation(f *testing.F) {
 	f.Add(-1)
 	f.Add(-100)
+	f.Add(0)
+	f.Add(1)
+	f.Add(100)
 
 	f.Fuzz(func(t *testing.T, input int) {
-		defer func() {
-			if r := recover(); r == nil {
-				t.Fatalf("expected to panic with %d task queue size", input)
-			}
-		}()
+		pool, err := NewPool(1, input)
 
-		_ = NewPool(1, input)
+		if input < 0 {
+			require.Error(t, err)
+		} else {
+			require.NoError(t, err)
+			require.NotEmpty(t, pool)
+		}
 	})
+}
+
+func TestPoolMaxConcurency(t *testing.T) {
+	workerCount := 3
+	queueSize := 10
+	var counter atomic.Int32
+	var maxCounter atomic.Int32
+	updateMaxCounter := func(value int32) {
+		for {
+			current := maxCounter.Load()
+			if value <= current {
+				return
+			}
+
+			if maxCounter.CompareAndSwap(current, value) {
+				return
+			}
+		}
+	}
+
+	pool, err := NewPool(workerCount, queueSize)
+	if err != nil {
+		t.Fatalf("failed to create pool, %v", err)
+	}
+	defer pool.Close()
+
+	for range queueSize {
+		err := pool.Submit(func() error {
+			current := counter.Add(1)
+			updateMaxCounter(current)
+
+			defer counter.Add(-1)
+			time.Sleep(time.Millisecond * 500)
+
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	pool.Wait()
+
+	if got := maxCounter.Load(); got > int32(workerCount) {
+		t.Fatalf("expected max concurency not to be > %d but was %d", workerCount, got)
+	}
+
+	if got := maxCounter.Load(); got != int32(workerCount) {
+		t.Fatalf("expected concurency to reach %d but found %d", workerCount, got)
+	}
 }

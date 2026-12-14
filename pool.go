@@ -1,6 +1,7 @@
 package taskflow
 
 import (
+	"fmt"
 	"sync"
 )
 
@@ -12,14 +13,14 @@ type Pool struct {
 	closed    bool
 }
 
-func NewPool(workers, queueSize int) *Pool {
+func NewPool(workers, queueSize int) (*Pool, error) {
 
 	if workers <= 0 {
-		panic("taskflow: workers must be greater than zero")
+		return nil, fmt.Errorf("taskflow: workers must be greater than zero")
 	}
 
 	if queueSize < 0 {
-		panic("taskflow: queue size cannot be negative")
+		return nil, fmt.Errorf("taskflow: queue size cannot be negative")
 	}
 
 	p := &Pool{
@@ -28,7 +29,7 @@ func NewPool(workers, queueSize int) *Pool {
 
 	p.start(workers)
 
-	return p
+	return p, nil
 }
 
 func (p *Pool) start(workers int) {
@@ -43,21 +44,21 @@ func (p *Pool) worker() {
 	defer p.workerWG.Done()
 
 	for task := range p.taskQueue {
-		task()
+		task() //TODO need to handle error !!!
 		p.taskWG.Done()
 	}
 }
 
 func (p *Pool) Submit(task Task) error {
 	if task == nil {
-		return ErrorNilTask
+		return ErrNilTask
 	}
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
 	if p.closed {
-		return ErrorPoolClosed
+		return ErrPoolClosed
 	}
 
 	p.taskWG.Add(1)
