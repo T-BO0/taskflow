@@ -30,7 +30,8 @@ func TestPoolExecutionTasks(t *testing.T) {
 		}
 	}
 
-	pool.Wait()
+	err = pool.Wait()
+	require.NoError(t, err)
 
 	if got := executed.Load(); got != 10 {
 		t.Fatalf("expected 10 executed tasks, got %d", got)
@@ -69,7 +70,8 @@ func TestPoolWaitsForTasks(t *testing.T) {
 		})
 	}
 
-	pool.Wait()
+	err = pool.Wait()
+	require.NoError(t, err)
 
 	if executed.Load() != 5 {
 		t.Fatal("not all tasks completed")
@@ -183,7 +185,8 @@ func TestPoolMaxConcurency(t *testing.T) {
 		}
 	}
 
-	pool.Wait()
+	err = pool.Wait()
+	require.NoError(t, err)
 
 	if got := maxCounter.Load(); got > int32(workerCount) {
 		t.Fatalf("expected max concurency not to be > %d but was %d", workerCount, got)
@@ -441,6 +444,7 @@ func TestPoolTaskReceivesContext(t *testing.T) {
 		ctxChan <- ctxv.Value(key)
 		return nil
 	})
+	require.Error(t, err)
 
 	val := <-ctxChan
 	require.Equal(t, val, value)
