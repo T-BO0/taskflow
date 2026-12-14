@@ -43,7 +43,7 @@ func (p *Pool) start(workers int) {
 	}
 }
 
-func (p *Pool) Submit(task Task, ctx context.Context) error {
+func (p *Pool) Submit(ctx context.Context, task Task) error {
 	if task == nil {
 		return ErrNilTask
 	}
@@ -51,7 +51,11 @@ func (p *Pool) Submit(task Task, ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilTaskContext
 	}
-	
+
+	if ctx.Err() != nil {
+		return ErrCtxCanceled
+	}
+
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
