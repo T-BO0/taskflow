@@ -487,3 +487,96 @@ func TestPoolContinuesAfterTaskCancellation(t *testing.T) {
 
 	require.Equal(t, cointer.Load(), int32(4))
 }
+
+func TestTaskCenceledUponTimeout(t *testing.T) {
+	timeout := time.Millisecond * 10
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	pool, err := NewPool(1, 0)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	err = pool.Submit(ctx, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(timeout * 2):
+			return nil
+		}
+	})
+	require.NoError(t, err)
+
+	err = pool.Wait()
+	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+}
+
+func TestTaskFinishesBeforeTimeout(t *testing.T) {
+	timeout := time.Millisecond * 10
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	pool, err := NewPool(1, 0)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	err = pool.Submit(ctx, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(timeout / 2):
+			return nil
+		}
+	})
+	require.NoError(t, err)
+
+	err = pool.Wait()
+	require.NoError(t, err)
+}
+
+func TestPoolContinuesAfterOneTaskIsExidsTimeout(t *testing.T) {
+	tomeout := time.Millisecond * 10
+	ctx1, cancel := context.WithTimeout(context.Background(), tomeout)
+	defer cancel()
+
+	pool, err := NewPool(2, 3)
+	require.NoError(t, err)
+	defer pool.Close()
+
+	err = pool.Submit(ctx1, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(tomeout * 2):
+			return nil
+		}
+	})
+	require.NoError(t, err)
+
+	timeout2 := tomeout * 4
+	ctx2, cancel2 := context.WithTimeout(context.Background(), timeout2)
+	defer cancel2()
+	err = pool.Submit(ctx2, func(ctx context.Context) error {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(timeout2 / 2):
+			return nil
+		}
+	})
+	require.NoError(t, err)
+
+	err = pool.Wait()
+	require.Error(t, err)
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+
+	type multiError interface {
+		Unwrap() []error
+	}
+	var target multiError
+	if !errors.As(err, &target) {
+		t.Fatal(err)
+	}
+
+	require.Len(t, target.Unwrap(), 1)
+}
