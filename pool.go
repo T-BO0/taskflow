@@ -8,12 +8,13 @@ import (
 )
 
 type Pool struct {
-	errs      []error
-	workerWG  sync.WaitGroup
-	taskWG    sync.WaitGroup
-	mu        sync.Mutex
-	taskQueue chan taskEntry
-	closed    bool
+	errs        []error
+	workerWG    sync.WaitGroup
+	taskWG      sync.WaitGroup
+	mu          sync.Mutex
+	taskQueue   chan taskEntry
+	shutdwnChan chan struct{}
+	closed      bool
 }
 
 func NewPool(workers, queueSize int) (*Pool, error) {
@@ -27,7 +28,8 @@ func NewPool(workers, queueSize int) (*Pool, error) {
 	}
 
 	p := &Pool{
-		taskQueue: make(chan taskEntry, queueSize),
+		taskQueue:   make(chan taskEntry, queueSize),
+		shutdwnChan: make(chan struct{}),
 	}
 
 	p.start(workers)
@@ -80,16 +82,31 @@ func (p *Pool) Wait() error {
 	return errors.Join(p.errs...)
 }
 
+// closes task queu and lets workers drain, waiting indefinitely
 func (p *Pool) Close() {
+	_ = p.ShutDown(context.Background())
+}
+
+func (p *Pool) ShutDown(ctx context.Context) error {
 	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		close(p.taskQueue)
 
-	if p.closed {
-		p.mu.Unlock()
+		go func() {
+			p.workerWG.Wait()
+			close(p.shutdwnChan)
+		}()
 	}
-
-	p.closed = true
-	close(p.taskQueue)
-
 	p.mu.Unlock()
-	p.workerWG.Wait()
+
+	if ctx == nil {
+		return ErrNilContext
+	}
+	select {
+	case <-p.shutdwnChan:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
