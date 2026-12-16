@@ -87,6 +87,7 @@ func (p *Pool) Close() {
 	_ = p.ShutDown(context.Background())
 }
 
+// closes task queu and lets workers drain or canceled by the context
 func (p *Pool) ShutDown(ctx context.Context) error {
 	p.mu.Lock()
 	if !p.closed {
