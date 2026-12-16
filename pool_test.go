@@ -3,6 +3,7 @@ package taskflow
 import (
 	"context"
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -579,4 +580,47 @@ func TestPoolContinuesAfterOneTaskIsExidsTimeout(t *testing.T) {
 	}
 
 	require.Len(t, target.Unwrap(), 1)
+}
+
+func TestConcurrentShutdown(t *testing.T) {
+	wg := sync.WaitGroup{}
+	pool, err := NewPool(3, 3)
+	require.NoError(t, err)
+
+	for range 10 {
+		wg.Go(func() {
+			grerr := pool.ShutDown(context.Background())
+			require.NoError(t, grerr)
+		})
+	}
+	wg.Wait()
+}
+
+func TestShutdownWithDifferentContexts(t *testing.T) {
+	wg := sync.WaitGroup{}
+	timeout := time.Millisecond * 10
+	ctx1, cancel1 := context.WithTimeout(context.Background(), timeout*3)
+	defer cancel1()
+	ctx2, cancel2 := context.WithTimeout(context.Background(), timeout)
+	defer cancel2()
+
+	pool, err := NewPool(3, 3)
+	require.NoError(t, err)
+
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
+		time.Sleep(timeout * 2)
+		return nil
+	})
+	require.NoError(t, err)
+
+	wg.Go(func() {
+		grerr1 := pool.ShutDown(ctx1)
+		require.NoError(t, grerr1)
+	})
+
+	wg.Go(func() {
+		grerr2 := pool.ShutDown(ctx2)
+		require.Error(t, grerr2)
+	})
+	wg.Wait()
 }
