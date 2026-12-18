@@ -597,30 +597,40 @@ func TestConcurrentShutdown(t *testing.T) {
 }
 
 func TestShutdownWithDifferentContexts(t *testing.T) {
-	wg := sync.WaitGroup{}
-	timeout := time.Millisecond * 10
-	ctx1, cancel1 := context.WithTimeout(context.Background(), timeout*3)
+	ctx1, cancel1 := context.WithTimeout(context.Background(), time.Millisecond*5)
 	defer cancel1()
-	ctx2, cancel2 := context.WithTimeout(context.Background(), timeout)
+	ctx2, cancel2 := context.WithTimeout(context.Background(), time.Second*3)
 	defer cancel2()
 
 	pool, err := NewPool(3, 3)
 	require.NoError(t, err)
 
+	start := make(chan struct{})
+	release := make(chan struct{})
+
 	err = pool.Submit(context.Background(), func(ctx context.Context) error {
-		time.Sleep(timeout * 2)
+		close(start)
+		<-release
 		return nil
 	})
 	require.NoError(t, err)
 
-	wg.Go(func() {
-		grerr1 := pool.ShutDown(ctx1)
-		require.NoError(t, grerr1)
-	})
+	<-start
 
-	wg.Go(func() {
-		grerr2 := pool.ShutDown(ctx2)
-		require.Error(t, grerr2)
-	})
-	wg.Wait()
+	routineone := make(chan error, 1)
+	go func() {
+		routineone <- pool.ShutDown(ctx1)
+	}()
+
+	routinetwo := make(chan error, 1)
+	go func() {
+		routinetwo <- pool.ShutDown(ctx2)
+	}()
+
+	err = <-routineone
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	close(release)
+
+	err = <-routinetwo
+	require.NoError(t, err)
 }
