@@ -11,6 +11,8 @@ type Pool struct {
 	errs        []error
 	workerWG    sync.WaitGroup
 	taskWG      sync.WaitGroup
+	ctx         context.Context
+	cancel      context.CancelFunc
 	mu          sync.Mutex
 	taskQueue   chan taskEntry
 	shutdwnChan chan struct{}
@@ -27,9 +29,13 @@ func NewPool(workers, queueSize int) (*Pool, error) {
 		return nil, fmt.Errorf("taskflow: queue size cannot be negative")
 	}
 
+	ctx, cancel := context.WithCancel(context.Background())
+
 	p := &Pool{
 		taskQueue:   make(chan taskEntry, queueSize),
 		shutdwnChan: make(chan struct{}),
+		ctx:         ctx,
+		cancel:      cancel,
 	}
 
 	p.start(workers)
@@ -104,6 +110,32 @@ func (p *Pool) ShutDown(ctx context.Context) error {
 	if ctx == nil {
 		return ErrNilContext
 	}
+	select {
+	case <-p.shutdwnChan:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func (p *Pool) ShutDownNow(ctx context.Context) error {
+	if ctx == nil {
+		return ErrNilContext
+	}
+
+	p.mu.Lock()
+	if !p.closed {
+		p.closed = true
+		p.cancel()
+		close(p.taskQueue)
+
+		go func() {
+			p.workerWG.Wait()
+			close(p.shutdwnChan)
+		}()
+	}
+	p.mu.Unlock()
+
 	select {
 	case <-p.shutdwnChan:
 		return nil
