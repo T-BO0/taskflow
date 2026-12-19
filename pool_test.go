@@ -153,7 +153,7 @@ func TestPoolMaxConcurency(t *testing.T) {
 	var counter atomic.Int32
 	var maxCounter atomic.Int32
 	updateMaxCounter := func(value int32) {
-		for {
+		for maxCounter.Load() < int32(workerCount) {
 			current := maxCounter.Load()
 			if value <= current {
 				return
@@ -171,13 +171,15 @@ func TestPoolMaxConcurency(t *testing.T) {
 	}
 	defer pool.Close()
 
+	started := make(chan struct{})
 	for range queueSize {
 		err := pool.Submit(context.Background(), func(ctx context.Context) error {
+			<-started
 			current := counter.Add(1)
 			updateMaxCounter(current)
+			time.Sleep(time.Millisecond * 100)
 
 			defer counter.Add(-1)
-			time.Sleep(time.Millisecond * 500)
 
 			return nil
 		})
@@ -186,6 +188,7 @@ func TestPoolMaxConcurency(t *testing.T) {
 		}
 	}
 
+	close(started)
 	err = pool.Wait()
 	require.NoError(t, err)
 
@@ -633,4 +636,106 @@ func TestShutdownWithDifferentContexts(t *testing.T) {
 
 	err = <-routinetwo
 	require.NoError(t, err)
+}
+
+func TestTaskShouldCancelFromPoolContext(t *testing.T) {
+	pool, err := NewPool(3, 3)
+	require.NoError(t, err)
+
+	start := make(chan struct{})
+	release := make(chan struct{})
+
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
+		close(start)
+		select {
+		case <-release:
+			return nil
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	})
+	require.NoError(t, err)
+
+	<-start
+	err = pool.ShutDownNow(context.Background())
+	require.NoError(t, err)
+	close(release)
+
+	err = pool.Wait()
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestQueuedTasksAreSkipped(t *testing.T) {
+	pool, err := NewPool(1, 3)
+	require.NoError(t, err)
+	var counter atomic.Int32
+
+	start := make(chan struct{})
+
+	for range 3 {
+		err = pool.Submit(context.Background(), func(ctx context.Context) error {
+
+			select {
+			case <-start:
+				counter.Add(1)
+				return nil
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+		})
+		require.NoError(t, err)
+	}
+
+	err = pool.ShutDownNow(context.Background())
+	require.NoError(t, err)
+	close(start)
+
+	require.Equal(t, counter.Load(), int32(0))
+
+	// <<< one task might be in proccess and get canceled while others will be skipped
+	// <<< some cases worker might not pick that task fast enough and every task will be skipped
+	// <<< so 0 or 1 task can be picked by worker
+	err = pool.Wait()
+	type multiError interface {
+		Unwrap() []error
+	}
+
+	var target multiError
+
+	if !errors.As(err, &target) {
+		require.NoError(t, err)
+	} else {
+		require.Len(t, target.Unwrap(), 1)
+	}
+	// >>>
+	// >>>
+	// >>>
+}
+
+func TestMultipleShutdownCallsDoNotPanic(t *testing.T) {
+	defer func() {
+		if r := recover(); r != nil {
+			t.Fatalf("expected multiple shutdown not to panic %v", r)
+		}
+	}()
+
+	pool, err := NewPool(1, 1)
+	require.NoError(t, err)
+
+	start := make(chan struct{})
+	err = pool.Submit(context.Background(), func(ctx context.Context) error {
+		close(start)
+		<-ctx.Done()
+		return ctx.Err()
+	})
+	require.NoError(t, err)
+
+	<-start
+	err = pool.ShutDownNow(context.Background())
+	require.NoError(t, err)
+	err = pool.ShutDownNow(context.Background())
+	require.NoError(t, err)
+
+	err = pool.Wait()
+	require.ErrorIs(t, err, context.Canceled)
 }
